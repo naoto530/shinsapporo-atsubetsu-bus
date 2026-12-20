@@ -1,35 +1,35 @@
 {
-  "checkedAt": "2026-07-21T03:06:17+00:00",
+  "checkedAt": "2026-12-20T13:41:10+00:00",
   "sources": {
     "chuo_gtfs": {
       "label": "北海道中央バス GTFS",
       "url": "https://ckan.hoda.jp/dataset/24d1dd70-5395-4d6b-b41f-0d83e8eabdb9/resource/dbadfccc-670e-49b9-be77-c3f346ee3160/download/hokkaido_chuo.zip",
-      "sha256": "05b25bc9ca01b3295d83d130d7f8a02d16245426ca859731530c18d3d8f8052e",
-      "size": 2133377,
-      "lastModified": "Thu, 02 Jul 2026 02:06:56 GMT",
-      "etag": "\"1782958016.26-2133377\"",
+      "sha256": "dd24bfd10f7fc38fc621f1c20bf4dcc5d64368eb8132ec25d68a79926c16545a",
+      "size": 2091590,
+      "lastModified": "Thu, 10 Dec 2026 05:26:57 GMT",
+      "etag": "\"1796880417.42-2091590\"",
       "feedInfo": {
         "feed_publisher_name": "ジョルダン株式会社",
         "feed_publisher_url": "https://www.jorudan.co.jp",
         "feed_lang": "ja",
-        "feed_start_date": "20260701",
-        "feed_end_date": "20261231",
+        "feed_start_date": "20261211",
+        "feed_end_date": "20270610",
         "feed_version": "2.0"
       }
     },
     "yutetsu_gtfs": {
       "label": "夕鉄バス GTFS",
       "url": "https://ckan.hoda.jp/dataset/24d1dd70-5395-4d6b-b41f-0d83e8eabdb9/resource/594c9dd3-d356-4445-98e2-c480d49c9d65/download/yutetsu_bus.zip",
-      "sha256": "91f487eef4f0157c2605134364b1405b6da8940e2bbb1f1d7d99c0b369241297",
-      "size": 112331,
-      "lastModified": "Thu, 02 Jul 2026 02:09:56 GMT",
-      "etag": "\"1782958196.58-112331\"",
+      "sha256": "b2bf7753b43910b93ab4bf5292e44b3b81c3d00d89f248679bf22b6bb45e480d",
+      "size": 112340,
+      "lastModified": "Thu, 03 Dec 2026 02:09:32 GMT",
+      "etag": "\"1796263772.12-112340\"",
       "feedInfo": {
         "feed_publisher_name": "ジョルダン株式会社",
         "feed_publisher_url": "https://www.jorudan.co.jp",
         "feed_lang": "ja",
-        "feed_start_date": "20260701",
-        "feed_end_date": "20261231",
+        "feed_start_date": "20261201",
+        "feed_end_date": "20270531",
         "feed_version": "2.0"
       }
     },
@@ -40,6 +40,42 @@
       "size": 1508048,
       "lastModified": "Sat, 14 Mar 2026 09:27:19 GMT",
       "etag": "",
+      "feedInfo": {}
+    },
+    "jhb_n9_pdf": {
+      "label": "JR北海道バス 停留所PDF 01229",
+      "url": "http://www.busdia.com/polpdf//01229.pdf",
+      "sha256": "100c716b15285b5183825c50aedd461e07afcec969f2c7787a468ee87dc89e00",
+      "size": 331860,
+      "lastModified": "Tue, 24 Nov 2026 05:02:26 GMT",
+      "etag": "W/\"331860-1795496546000\"",
+      "feedInfo": {}
+    },
+    "jhb_n10_pdf": {
+      "label": "JR北海道バス 停留所PDF 012210",
+      "url": "http://www.busdia.com/polpdf//012210.pdf",
+      "sha256": "9d67e75f309ce9f38cebd32fc33e7751cfc3569bb89143b91db796c559561236",
+      "size": 359969,
+      "lastModified": "Tue, 24 Nov 2026 11:08:42 GMT",
+      "etag": "W/\"359969-1795518522000\"",
+      "feedInfo": {}
+    },
+    "jhb_jinja_pdf": {
+      "label": "JR北海道バス 停留所PDF 05922",
+      "url": "http://www.busdia.com/polpdf//05922.pdf",
+      "sha256": "0daa6c7c217419e4367841b85e509abf644de302a7c6078efd67c3fde26c252e",
+      "size": 287989,
+      "lastModified": "Tue, 24 Nov 2026 07:18:20 GMT",
+      "etag": "W/\"287989-1795504700000\"",
+      "feedInfo": {}
+    },
+    "jhb_atsubetsu_pdf": {
+      "label": "JR北海道バス 停留所PDF 08232",
+      "url": "http://www.busdia.com/polpdf//08232.pdf",
+      "sha256": "ee3df18c7afc261a4a5ba0ce9f1cce52756698f8cea2619f07ecc4eb6ec60d05",
+      "size": 375197,
+      "lastModified": "Tue, 24 Nov 2026 08:19:04 GMT",
+      "etag": "W/\"375197-1795508344000\"",
       "feedInfo": {}
     }
   }

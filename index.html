@@ -15,7 +15,7 @@
     <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
     <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
     <link rel="apple-touch-startup-image" href="assets/splash-1170x2532.png">
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=11">
   </head>
   <body>
     <div class="app-shell">
@@ -95,6 +95,7 @@
             </div>
             <span class="data-chip" id="dataVersion">読込中</span>
           </div>
+          <div id="specialNotice" class="notice special-notice" role="status" hidden></div>
           <div id="notice" class="notice" hidden></div>
           <div id="resultList" class="bus-list" aria-live="polite"></div>
         </section>
@@ -106,7 +107,9 @@
               <h2 id="scheduleTitle">時刻表一覧</h2>
             </div>
           </div>
-          <div class="segmented" role="tablist" aria-label="曜日種別">
+          <div id="scheduleSpecialNotice" class="notice special-notice" role="status" hidden></div>
+          <div class="segmented" role="group" aria-label="ダイヤ種別">
+            <button class="segment selected-date" type="button" data-day-type="selected" hidden>選択日のダイヤ</button>
             <button class="segment is-active" type="button" data-day-type="weekday">平日</button>
             <button class="segment" type="button" data-day-type="saturday">土曜</button>
             <button class="segment" type="button" data-day-type="holiday">日曜・祝日</button>
@@ -117,6 +120,6 @@
     </div>
 
     <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-    <script src="app.js" defer></script>
+    <script src="app.js?v=11" defer></script>
   </body>
 </html>

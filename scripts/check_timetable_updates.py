@@ -18,7 +18,11 @@ import sys
 import urllib.request
 import zipfile
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unicodedata import normalize
+
+import jr_stop_timetables as jr
 
 
 DAY_TYPES = ("weekday", "saturday", "holiday")
@@ -34,12 +38,17 @@ SOURCES = {
         "url": "https://ckan.hoda.jp/dataset/24d1dd70-5395-4d6b-b41f-0d83e8eabdb9/resource/594c9dd3-d356-4445-98e2-c480d49c9d65/download/yutetsu_bus.zip",
         "kind": "gtfs",
     },
-    "jhb_no10_pdf": {
-        "label": "JR北海道バス No.10 PDF",
-        "url": "https://www.jrhokkaidobus.com/pdf/timetable/2026_04/10.pdf",
-        "kind": "pdf",
-    },
 }
+
+for key, stop_code in {
+    "jhb_n9_pdf": "01229", "jhb_n10_pdf": "012210",
+    "jhb_jinja_pdf": "05922", "jhb_atsubetsu_pdf": "08232",
+}.items():
+    SOURCES[key] = {
+        "label": f"JR北海道バス 停留所PDF {stop_code}",
+        "url": f"http://www.busdia.com/polpdf//{stop_code}.pdf",
+        "kind": "pdf",
+    }
 
 ROUTE_RULES = [
     {
@@ -48,6 +57,8 @@ ROUTE_RULES = [
         "route_ids": ["R010200233"],
         "origin_stop_ids": ["S010200097300400"],
         "target_stop_ids": ["S010200238900100"],
+        "origin_name": "新さっぽろ駅",
+        "target_name": "小野幌神社",
         "auto_apply": True,
     },
     {
@@ -56,6 +67,8 @@ ROUTE_RULES = [
         "route_ids": ["R010200232"],
         "origin_stop_ids": ["S010200097300400"],
         "target_stop_ids": ["S010200238900100"],
+        "origin_name": "新さっぽろ駅",
+        "target_name": "小野幌神社",
         "auto_apply": True,
     },
     {
@@ -64,8 +77,22 @@ ROUTE_RULES = [
         "route_ids": ["R018100002", "R018100006"],
         "origin_stop_ids": ["S018100004200100"],
         "target_stop_ids": ["S018100007800200"],
+        "origin_name": "新さっぽろ駅前",
+        "target_name": "厚別東4条4丁目",
+        "exclude_headsigns": ["文教通西"],
         "auto_apply": False,
-        "note": "夕鉄GTFSは現在のPDF時刻表と便数が一致しないため、検知・確認用に限定。",
+    },
+    {
+        "id": "yutetsu-bunkyodai-n12",
+        "source": "yutetsu_gtfs",
+        "route_ids": ["R018100002"],
+        "origin_stop_ids": ["S018100004200100"],
+        "target_stop_ids": ["S018100007800200"],
+        "origin_name": "新さっぽろ駅前",
+        "target_name": "厚別東4条4丁目",
+        "headsigns": ["文教通西"],
+        "auto_apply": False,
+        "allow_empty": ["saturday", "holiday"],
     },
 ]
 
@@ -77,6 +104,7 @@ def main() -> int:
     parser.add_argument("--report", default="reports/timetable-check.md")
     parser.add_argument("--write", action="store_true", help="write updates to timetable/fingerprint files")
     parser.add_argument("--no-report", action="store_true", help="do not write a markdown report")
+    parser.add_argument("--verify", action="store_true", help="fail if the timetable differs from the sources")
     args = parser.parse_args()
 
     timetable_path = Path(args.timetable)
@@ -84,21 +112,24 @@ def main() -> int:
     report_path = Path(args.report)
 
     timetable = read_json(timetable_path)
+    validate_timetable(timetable)
     previous_fingerprints = read_json(fingerprint_path, default={"sources": {}})
 
-    downloads = {key: download_source(key, source) for key, source in SOURCES.items()}
+    downloads, download_notes = {}, []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = {key: pool.submit(download_source, key, source) for key, source in SOURCES.items()}
+        for key, job in jobs.items():
+            try:
+                downloads[key] = job.result()
+            except Exception as error:
+                download_notes.append(f"- {key}: 取得失敗: {error}")
     current_fingerprints = build_fingerprints(downloads)
     source_changes = diff_fingerprints(previous_fingerprints, current_fingerprints)
+    current_fingerprints["sources"] = {**previous_fingerprints.get("sources", {}), **current_fingerprints["sources"]}
 
-    extracted = {}
-    extraction_notes = []
-    for rule in ROUTE_RULES:
-        try:
-            extracted[rule["id"]] = extract_gtfs_route(downloads[rule["source"]]["bytes"], rule)
-        except Exception as error:  # noqa: BLE001 - report and continue in CI.
-            extraction_notes.append(f"- {rule['id']}: 抽出失敗: {error}")
-
-    route_changes = apply_safe_updates(timetable, extracted)
+    extracted, extraction_notes = check_sources(timetable, downloads)
+    extraction_notes = download_notes + extraction_notes
+    route_changes = apply_safe_updates(timetable, extracted) if not extraction_notes else []
     if route_changes:
         today = dt.date.today().isoformat()
         timetable.setdefault("metadata", {})["updatedAt"] = today
@@ -114,7 +145,100 @@ def main() -> int:
             write_report(report_path, source_changes, route_changes, extracted, extraction_notes)
 
     print_summary(source_changes, route_changes, extracted, extraction_notes)
-    return 0
+    return int(args.verify and bool(route_changes or extraction_notes))
+
+
+def check_sources(timetable, downloads):
+    routes = {route["id"]: route for route in timetable["routes"]}
+    extracted, notes = {}, []
+    for rule in ROUTE_RULES:
+        route_id = rule["id"]
+        if rule["source"] not in downloads:
+            continue
+        try:
+            route = routes[route_id]
+            if route["alightingStop"] != rule["target_name"]:
+                raise ValueError(f"降車停留所が一致しません: {rule['target_name']}")
+            exceptions = route_exceptions(timetable, route_id)
+            result = extract_gtfs_route(downloads[rule["source"]]["bytes"], rule, exceptions)
+            extracted[route_id] = result
+            if not rule["auto_apply"]:
+                for day, times in result["timetables"].items():
+                    add_diff(notes, route_id, day, route["timetables"][day], times)
+                    for time in times:
+                        travel = route.get("travelTimeOverrides", {}).get(time, route["travelTimeMinutes"])
+                        if travel != result["travelByTime"][day][time]:
+                            notes.append(f"- {route_id} {day} {time}: 降車停留所までの所要時間が変わっています。")
+            for date, override in exceptions.items():
+                expected = result["exceptionTimes"].get(date)
+                if expected is not None:
+                    add_diff(notes, route_id, date, resolve_exception_times(route, override), expected)
+        except Exception as error:
+            notes.append(f"- {route_id}: 照合失敗: {error}")
+
+    for route_id in jr.ROUTES:
+        if any(key not in downloads for key in jr.ROUTES[route_id][:2]):
+            continue
+        try:
+            trips = jr.extract_route(downloads, route_id)
+            today = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date().isoformat()
+            for day, extra, missing in jr.check_route(timetable, route_id, routes[route_id], trips, resolve_exception_times, today):
+                notes.append(f"- {route_id} {day}: 降車停留所まで確認できない登録 {extra} / 未登録 {missing}")
+        except Exception as error:
+            notes.append(f"- {route_id}: 照合失敗: {error}")
+    return extracted, notes
+
+
+def route_exceptions(timetable, route_id):
+    return {date: entry["routes"][route_id] for entry in timetable["serviceExceptions"]
+            if route_id in entry["routes"] for date in entry["dates"]}
+
+
+def resolve_exception_times(route, override):
+    return override["times"] if "times" in override else route["timetables"][override["dayType"]]
+
+
+def add_diff(notes, route_id, day, current, verified):
+    extra = sorted(set(current) - set(verified))
+    missing = sorted(set(verified) - set(current))
+    if extra or missing:
+        notes.append(f"- {route_id} {day}: 降車停留所まで確認できない登録 {extra} / 未登録 {missing}")
+
+
+def validate_timetable(timetable):
+    route_ids = [route["id"] for route in timetable["routes"]]
+    expected = set(jr.ROUTES) | {rule["id"] for rule in ROUTE_RULES}
+    if len(set(route_ids)) != len(route_ids) or set(route_ids) != expected:
+        raise ValueError("検証ルールと時刻表の対象路線が一致しません")
+    for route in timetable["routes"]:
+        if set(route["timetables"]) != set(DAY_TYPES):
+            raise ValueError(f"曜日種別が一致しません: {route['id']}")
+        for times in route["timetables"].values():
+            validate_times(times)
+    seen = set()
+    for entry in timetable["serviceExceptions"]:
+        for date in entry["dates"]:
+            if dt.date.fromisoformat(date).isoformat() != date:
+                raise ValueError(f"日付の形式は YYYY-MM-DD を使用: {date}")
+            for route_id, override in entry["routes"].items():
+                key = (date, route_id)
+                if key in seen or route_id not in expected:
+                    raise ValueError(f"特別ダイヤの対象が重複または未定義: {key}")
+                if ("times" in override) == ("dayType" in override):
+                    raise ValueError(f"特別ダイヤは times または dayType のどちらか一方を指定: {key}")
+                if "times" in override:
+                    validate_times(override["times"])
+                elif override["dayType"] not in DAY_TYPES:
+                    raise ValueError(f"通常ダイヤの曜日種別が不明: {key}")
+                seen.add(key)
+
+
+def validate_times(times):
+    if not isinstance(times, list) or sorted(set(times)) != times:
+        raise ValueError("発車時刻は重複のない昇順のリストにしてください")
+    for time in times:
+        if dt.time.fromisoformat(time).isoformat(timespec="minutes") != time:
+            raise ValueError(f"発車時刻の形式は HH:MM を使用: {time}")
 
 
 def read_json(path: Path, default=None):
@@ -187,13 +311,24 @@ def diff_fingerprints(previous: dict, current: dict) -> list[dict]:
     return changes
 
 
-def extract_gtfs_route(zip_bytes: bytes, rule: dict) -> dict:
+def extract_gtfs_route(zip_bytes: bytes, rule: dict, exceptions=None) -> dict:
+    exceptions = exceptions or {}
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
         stops = {row["stop_id"]: row for row in read_csv_from_zip(archive, "stops.txt")}
         trips = read_csv_from_zip(archive, "trips.txt")
         stop_times = read_csv_from_zip(archive, "stop_times.txt")
         calendar = read_csv_from_zip(archive, "calendar.txt")
         calendar_dates = read_csv_from_zip(archive, "calendar_dates.txt")
+    feed_info = read_feed_info(zip_bytes)
+    start = parse_date(feed_info["feed_start_date"])
+    end = parse_date(feed_info["feed_end_date"])
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=9))).date()
+    if not start <= today <= end:
+        raise ValueError(f"現在有効なGTFSではありません: {start}〜{end}")
+    for ids, name in (("origin_stop_ids", "origin_name"), ("target_stop_ids", "target_name")):
+        for stop_id in rule[ids]:
+            if normalize("NFKC", stops.get(stop_id, {}).get("stop_name", "")) != normalize("NFKC", rule[name]):
+                raise ValueError(f"停留所IDと名称が一致しません: {stop_id} {rule[name]}")
 
     stop_times_by_trip = defaultdict(list)
     for row in stop_times:
@@ -202,16 +337,35 @@ def extract_gtfs_route(zip_bytes: bytes, rule: dict) -> dict:
     trips_by_route = [
         trip for trip in trips
         if trip["route_id"] in set(rule["route_ids"])
+        and ("headsigns" not in rule or trip["trip_headsign"] in rule["headsigns"])
+        and trip["trip_headsign"] not in rule.get("exclude_headsigns", [])
     ]
 
-    result = {"timetables": {}, "travelTimeMinutes": None, "representativeDates": {}}
+    result = {"timetables": {}, "travelTimeMinutes": None, "representativeDates": {},
+              "travelByTime": {}, "exceptionTimes": {}}
     travel_minutes = []
     for day_type in DAY_TYPES:
-        date = find_representative_date(day_type, calendar, calendar_dates, trips_by_route, stop_times_by_trip, rule)
-        result["representativeDates"][day_type] = date.isoformat() if date else ""
-        rows = collect_departures_for_date(date, calendar, calendar_dates, trips_by_route, stop_times_by_trip, rule)
+        representative = regular_service_dates(day_type, today, end, exceptions)
+        dates_and_rows = [(date, collect_departures_for_date(
+            date, calendar, calendar_dates, trips_by_route, stop_times_by_trip, rule
+        )) for date in representative]
+        if not dates_and_rows:
+            raise ValueError(f"GTFSの有効期間内に通常の{day_type}ダイヤがありません")
+        signatures = [tuple(sorted((row["time"], row["travel"]) for row in rows)) for _, rows in dates_and_rows]
+        signature = Counter(signatures).most_common(1)[0][0]
+        date, rows = dates_and_rows[signatures.index(signature)]
+        if not rows and day_type not in rule.get("allow_empty", []):
+            raise ValueError(f"{date}の対象便を確認できません")
+        result["representativeDates"][day_type] = date.isoformat()
         result["timetables"][day_type] = sorted({row["time"] for row in rows})
+        result["travelByTime"][day_type] = {row["time"]: row["travel"] for row in rows}
         travel_minutes.extend(row["travel"] for row in rows if row["travel"] is not None)
+
+    for key in exceptions:
+        date = dt.date.fromisoformat(key)
+        if start <= date <= end:
+            rows = collect_departures_for_date(date, calendar, calendar_dates, trips_by_route, stop_times_by_trip, rule)
+            result["exceptionTimes"][key] = sorted({row["time"] for row in rows})
 
     if travel_minutes:
         result["travelTimeMinutes"] = Counter(travel_minutes).most_common(1)[0][0]
@@ -226,19 +380,12 @@ def read_csv_from_zip(archive: zipfile.ZipFile, name: str) -> list[dict]:
         return list(csv.DictReader(text))
 
 
-def find_representative_date(day_type, calendar, calendar_dates, trips, stop_times_by_trip, rule) -> dt.date | None:
-    today = dt.date.today()
-    start = min([parse_date(row["start_date"]) for row in calendar] + [today])
-    search_start = max(today, start)
-    for base in (search_start, start):
-        for offset in range(0, 500):
-            date = base + dt.timedelta(days=offset)
-            if not matches_day_type(date, day_type):
-                continue
-            rows = collect_departures_for_date(date, calendar, calendar_dates, trips, stop_times_by_trip, rule)
-            if rows:
-                return date
-    return None
+def regular_service_dates(day_type, today, end, exceptions):
+    # A single national holiday or event day must not replace a regular timetable.
+    for offset in range(min(35, (end - today).days + 1)):
+        date = today + dt.timedelta(days=offset)
+        if matches_day_type(date, day_type) and date.isoformat() not in exceptions:
+            yield date
 
 
 def collect_departures_for_date(date, calendar, calendar_dates, trips, stop_times_by_trip, rule) -> list[dict]:
@@ -254,10 +401,11 @@ def collect_departures_for_date(date, calendar, calendar_dates, trips, stop_time
             continue
         origin_minutes = parse_gtfs_time(origin["departure_time"])
         target_minutes = parse_gtfs_time(target["arrival_time"] or target["departure_time"])
-        rows.append({
-            "time": format_minutes(origin_minutes),
-            "travel": target_minutes - origin_minutes if target_minutes >= origin_minutes else None,
-        })
+        if target_minutes <= origin_minutes:
+            raise ValueError(f"降車時刻が発車時刻より前: {trip['trip_id']}")
+        if origin_minutes >= 24 * 60:
+            raise ValueError(f"日をまたぐ発車時刻は手動確認が必要: {trip['trip_id']}")
+        rows.append({"time": format_minutes(origin_minutes), "travel": target_minutes - origin_minutes})
     return rows
 
 
@@ -265,10 +413,10 @@ def find_origin_and_target(stop_times: list[dict], rule: dict):
     ordered = sorted(stop_times, key=lambda row: int(row["stop_sequence"]))
     origin = None
     for row in ordered:
-        if origin is None and row["stop_id"] in rule["origin_stop_ids"]:
+        if origin is None and row["stop_id"] in rule["origin_stop_ids"] and row.get("pickup_type") in (None, "", "0"):
             origin = row
             continue
-        if origin is not None and row["stop_id"] in rule["target_stop_ids"]:
+        if origin is not None and row["stop_id"] in rule["target_stop_ids"] and row.get("drop_off_type") in (None, "", "0"):
             return origin, row
     return None, None
 
@@ -384,8 +532,9 @@ def write_report(path: Path, source_changes, route_changes, extracted, extractio
     lines += [
         "",
         "## 手動確認が必要なもの",
-        "- JR北海道バス No.10 PDF が変更された場合は、PDFの表を確認して `data/timetable.json` のJR路線を更新してください。",
-        "- 夕鉄バスはGTFSとPDFの便数差があるため、現時点では自動反映せず確認のみです。",
+        "- JR北海道バスは発車・降車両方の公式停留所PDFを照合。差分があれば系統と行先を確認して更新してください。",
+        "- 夕鉄バスと年末年始の特別ダイヤは確認のみです。",
+        "- 照合に失敗した場合は、自動で時刻を差し替えず確認メモのみ作成します。",
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 

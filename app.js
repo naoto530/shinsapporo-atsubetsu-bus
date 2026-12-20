@@ -102,7 +102,7 @@ const BABY_MESSAGES = [
 const state = {
   timetable: null,
   activeView: "next",
-  activeScheduleType: "weekday",
+  activeScheduleType: null,
   isLiveNow: true,
   dataSource: "loading",
   lastFetchedAt: null
@@ -124,6 +124,8 @@ const elements = {
   searchContext: document.getElementById("searchContext"),
   dataVersion: document.getElementById("dataVersion"),
   notice: document.getElementById("notice"),
+  specialNotice: document.getElementById("specialNotice"),
+  scheduleSpecialNotice: document.getElementById("scheduleSpecialNotice"),
   resultList: document.getElementById("resultList"),
   segments: document.querySelectorAll(".segment"),
   scheduleList: document.getElementById("scheduleList"),
@@ -180,6 +182,7 @@ function pickBabyMessage() {
 function bindEvents() {
   elements.useNowButton.addEventListener("click", () => {
     state.isLiveNow = true;
+    state.activeScheduleType = null;
     setInputsToNow();
     render();
     showToast("現在日時に戻しました");
@@ -187,6 +190,8 @@ function bindEvents() {
 
   elements.searchButton.addEventListener("click", () => {
     state.isLiveNow = false;
+    state.activeView = "next";
+    state.activeScheduleType = null;
     render();
   });
 
@@ -197,6 +202,7 @@ function bindEvents() {
   [elements.dateInput, elements.timeInput].forEach((input) => {
     input.addEventListener("change", () => {
       state.isLiveNow = false;
+      if (input === elements.dateInput) state.activeScheduleType = null;
       render();
     });
   });
@@ -212,7 +218,6 @@ function bindEvents() {
     segment.addEventListener("click", () => {
       state.activeScheduleType = segment.dataset.dayType;
       renderSchedule();
-      renderSegments();
     });
   });
 
@@ -230,11 +235,12 @@ async function loadTimetable(force = false) {
 
   try {
     const embeddedTimetable = readEmbeddedTimetable();
-    if (!force && location.protocol === "file:" && embeddedTimetable) {
+    if (location.protocol === "file:" && embeddedTimetable) {
       state.timetable = embeddedTimetable;
       state.dataSource = "embedded";
       state.lastFetchedAt = new Date().toISOString();
       render();
+      if (force) showToast("内蔵の時刻表を表示しています");
       return;
     }
 
@@ -249,8 +255,12 @@ async function loadTimetable(force = false) {
     state.timetable = timetable;
     state.dataSource = "network";
     state.lastFetchedAt = new Date().toISOString();
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(timetable));
-    localStorage.setItem(STORAGE_FETCHED_AT, state.lastFetchedAt);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(timetable));
+      localStorage.setItem(STORAGE_FETCHED_AT, state.lastFetchedAt);
+    } catch {
+      // The timetable still works when persistent storage is unavailable.
+    }
 
     if (force) {
       showToast("時刻表を更新しました");
@@ -258,9 +268,9 @@ async function loadTimetable(force = false) {
       showToast("新しい時刻表を読み込みました");
     }
   } catch (error) {
-    const backup = localStorage.getItem(STORAGE_KEY);
+    const backup = readBackupTimetable();
     if (backup) {
-      state.timetable = JSON.parse(backup);
+      state.timetable = backup;
       state.dataSource = "backup";
       state.lastFetchedAt = localStorage.getItem(STORAGE_FETCHED_AT);
       showToast("保存済みの時刻表を表示しています");
@@ -299,8 +309,18 @@ function readEmbeddedTimetable() {
 }
 
 function validateTimetable(timetable) {
-  if (!Array.isArray(timetable.routes)) {
-    throw new Error("routes is required");
+  if (!Array.isArray(timetable?.routes) || !Array.isArray(timetable.serviceExceptions)) {
+    throw new Error("Expected a timetable with date-specific service");
+  }
+}
+
+function readBackupTimetable() {
+  try {
+    const backup = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    validateTimetable(backup);
+    return backup;
+  } catch {
+    return null;
   }
 }
 
@@ -315,6 +335,11 @@ function updateClock() {
   const now = new Date();
   elements.currentClock.textContent = `${formatDateLabel(now)} ${formatTimeInput(now)}`;
   const dayInfo = getServiceDayInfo(now);
+  if (getServiceExceptions(now).length) {
+    elements.currentDayType.textContent = "特別ダイヤ";
+    updateConnection();
+    return;
+  }
   elements.currentDayType.textContent = dayInfo.holidayName
     ? `${dayInfo.label} (${dayInfo.holidayName})`
     : dayInfo.label;
@@ -336,6 +361,7 @@ function updateConnection() {
 
 function render() {
   renderDataStatus();
+  updateClock();
   renderTabs();
   renderNextBuses();
   renderSchedule();
@@ -373,10 +399,43 @@ function renderTabs() {
   elements.scheduleView.hidden = state.activeView !== "schedule";
 }
 
-function renderSegments() {
+function renderSegments(activeType, hasSpecialService) {
   elements.segments.forEach((segment) => {
-    segment.classList.toggle("is-active", segment.dataset.dayType === state.activeScheduleType);
+    const type = segment.dataset.dayType;
+    const active = type === activeType;
+    if (type === "selected") segment.hidden = !hasSpecialService;
+    segment.classList.toggle("is-active", active);
+    segment.setAttribute("aria-pressed", String(active));
   });
+}
+
+function getServiceExceptions(date) {
+  const key = formatDateInput(date);
+  return (state.timetable?.serviceExceptions || []).filter((entry) => entry.dates.includes(key));
+}
+
+function resolveRouteService(route, dayInfo, exceptions) {
+  const entry = exceptions.find((item) => Object.hasOwn(item.routes, route.id));
+  const override = entry?.routes[route.id];
+  const dayType = override?.dayType || dayInfo.type;
+  return {
+    times: override?.times ?? route.timetables?.[dayType] ?? [],
+    label: entry ? `特別ダイヤ（${override.label || entry.label}）` : dayInfo.label,
+    isSpecial: Boolean(entry),
+    holidayName: entry ? "" : dayInfo.holidayName
+  };
+}
+
+function renderSpecialNotice(element, selected, exceptions) {
+  element.hidden = exceptions.length === 0;
+  const labels = exceptions.map((entry) => {
+    const routes = state.timetable.routes.filter((route) => Object.hasOwn(entry.routes, route.id));
+    const operator = routes[0]?.operator || "";
+    return `<p><a href="${escapeHtml(entry.sourceUrl)}" target="_blank" rel="noopener">${escapeHtml(operator)}</a> ${escapeHtml(entry.summary || entry.label)}</p>`;
+  });
+  element.innerHTML = exceptions.length
+    ? `<strong>${formatDateLabel(selected)}は年末年始の特別ダイヤ</strong>${labels.join("")}`
+    : "";
 }
 
 function renderNextBuses() {
@@ -384,6 +443,7 @@ function renderNextBuses() {
 
   const selected = getSelectedDateTime();
   const dayInfo = getServiceDayInfo(selected);
+  const exceptions = getServiceExceptions(selected);
   const departures = getDeparturesForDate(selected)
     .filter((departure) => departure.minutesOfDay >= minutesFromDate(selected))
     .sort(compareDeparture);
@@ -391,6 +451,7 @@ function renderNextBuses() {
   const dateLabel = formatDateLabel(selected);
   const holidayText = dayInfo.holidayName ? ` / ${dayInfo.holidayName}` : "";
   elements.searchContext.textContent = `${dateLabel} ${formatTimeInput(selected)}以降 / ${dayInfo.label}${holidayText}`;
+  renderSpecialNotice(elements.specialNotice, selected, exceptions);
 
   if (departures.length > 0) {
     elements.notice.hidden = true;
@@ -407,7 +468,7 @@ function renderNextBuses() {
   if (nextFirst) {
     const nextDate = formatDateLabel(nextFirst.date);
     elements.notice.hidden = false;
-    elements.notice.textContent = `本日の最終バスは終了しました。${nextDate}の始発を表示しています。`;
+    elements.notice.textContent = `${dateLabel}はこの時刻以降の便がありません。${nextDate}の始発を表示しています。`;
   } else {
     elements.notice.hidden = false;
     elements.notice.textContent = "時刻表に表示できる便がありません。";
@@ -416,7 +477,15 @@ function renderNextBuses() {
 
 function renderSchedule() {
   if (!state.timetable) return;
-  renderSegments();
+  const selected = getSelectedDateTime();
+  const dayInfo = getServiceDayInfo(selected);
+  const exceptions = getServiceExceptions(selected);
+  const hasSpecialService = exceptions.length > 0;
+  const activeType = DAY_TYPES[state.activeScheduleType]
+    ? state.activeScheduleType
+    : hasSpecialService ? "selected" : dayInfo.type;
+  renderSegments(activeType, hasSpecialService);
+  renderSpecialNotice(elements.scheduleSpecialNotice, selected, activeType === "selected" ? exceptions : []);
 
   const routes = state.timetable.routes || [];
   if (routes.length === 0) {
@@ -426,7 +495,10 @@ function renderSchedule() {
 
   elements.scheduleList.innerHTML = routes
     .map((route) => {
-      const times = route.timetables?.[state.activeScheduleType] || [];
+      const service = activeType === "selected"
+        ? resolveRouteService(route, dayInfo, exceptions)
+        : resolveRouteService(route, { type: activeType, label: DAY_TYPES[activeType] }, []);
+      const { times } = service;
       return `
         <article class="schedule-card">
           <div class="schedule-head">
@@ -439,13 +511,13 @@ function renderSchedule() {
           <div class="route-meta">
             <span class="pill important">降車 ${escapeHtml(route.alightingStop)}</span>
             ${renderTravelTimePill(route)}
-            <span class="pill">${DAY_TYPES[state.activeScheduleType]}</span>
+            <span class="pill${service.isSpecial ? " special-service" : ""}">${escapeHtml(service.label)}</span>
           </div>
           <div class="time-grid">
             ${
               times.length > 0
                 ? times.map((time) => `<span class="time-chip">${escapeHtml(time)}</span>`).join("")
-                : `<span class="empty-state">この曜日の便はありません</span>`
+                : `<span class="empty-state">${activeType === "selected" ? "この日の便はありません" : "この曜日の便はありません"}</span>`
             }
           </div>
         </article>
@@ -458,16 +530,17 @@ function getDeparturesForDate(date) {
   const dayInfo = getServiceDayInfo(date);
   const dateKey = formatDateInput(date);
   const routes = state.timetable?.routes || [];
+  const exceptions = getServiceExceptions(date);
 
   return routes.flatMap((route) => {
-    const times = route.timetables?.[dayInfo.type] || [];
-    return times.map((time) => {
+    const service = resolveRouteService(route, dayInfo, exceptions);
+    return service.times.map((time) => {
       const minutesOfDay = parseTimeToMinutes(time);
       return {
         ...route,
-        serviceType: dayInfo.type,
-        serviceLabel: dayInfo.label,
-        holidayName: dayInfo.holidayName,
+        serviceLabel: service.label,
+        isSpecial: service.isSpecial,
+        holidayName: service.holidayName,
         time,
         dateKey,
         minutesOfDay,
@@ -525,8 +598,9 @@ function renderBusCard(departure, baseDate, badgeText = "") {
           <div class="route-meta">
             ${badgeText ? `<span class="pill important">${escapeHtml(badgeText)}</span>` : ""}
             <span class="pill important">${escapeHtml(departure.lane)}</span>
+            ${departure.id === "jr-shin28-n9" ? `<span class="pill">野幌駅北口行</span>` : ""}
             <span class="pill">降車 ${escapeHtml(departure.alightingStop)}</span>
-            <span class="pill">${escapeHtml(dayBadge)}</span>
+            <span class="pill${departure.isSpecial ? " special-service" : ""}">${escapeHtml(dayBadge)}</span>
           </div>
         </div>
       </div>
@@ -535,12 +609,14 @@ function renderBusCard(departure, baseDate, badgeText = "") {
 }
 
 function renderTravelTimePill(route) {
-  const travelMinutes = getTravelTimeMinutes(route);
-  return travelMinutes ? `<span class="pill">所要 約${travelMinutes}分</span>` : "";
+  const travelMinutes = [getTravelTimeMinutes(route), ...Object.values(route.travelTimeOverrides || {})].filter(Boolean);
+  const min = Math.min(...travelMinutes);
+  const max = Math.max(...travelMinutes);
+  return travelMinutes.length ? `<span class="pill">所要 約${min === max ? min : `${min}〜${max}`}分</span>` : "";
 }
 
 function getTravelTimeMinutes(route) {
-  const minutes = Number(route.travelTimeMinutes);
+  const minutes = Number(route.travelTimeOverrides?.[route.time] ?? route.travelTimeMinutes);
   return Number.isFinite(minutes) && minutes > 0 ? Math.round(minutes) : null;
 }
 

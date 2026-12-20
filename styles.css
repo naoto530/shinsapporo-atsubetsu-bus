@@ -203,6 +203,23 @@ h2 {
   box-shadow: var(--shadow);
 }
 
+.special-notice {
+  border-color: #e3c06c;
+  background: #fff7df;
+  color: #584006;
+  font-size: 0.875rem;
+}
+
+.special-notice p {
+  margin: 6px 0 0;
+  line-height: 1.6;
+}
+
+.special-notice a {
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+
 .search-panel {
   padding: 16px;
 }
@@ -482,6 +499,17 @@ h2 {
 .segment.is-active {
   background: var(--surface-strong);
   color: var(--accent-strong);
+}
+
+.segment.selected-date {
+  grid-column: 1 / -1;
+}
+
+.segment.selected-date.is-active,
+.pill.special-service {
+  border-color: #e3c06c;
+  background: #fff7df;
+  color: #584006;
 }
 
 .schedule-card {

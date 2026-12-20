@@ -1,10 +1,10 @@
-const APP_CACHE = "atsubetsu-bus-app-v10";
-const DATA_CACHE = "atsubetsu-bus-data-v10";
+const APP_CACHE = "atsubetsu-bus-app-v11";
+const DATA_CACHE = "atsubetsu-bus-data-v11";
 const APP_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css",
-  "./app.js",
+  "./styles.css?v=11",
+  "./app.js?v=11",
   "./manifest.webmanifest",
   "./assets/baby.png",
   "./assets/icon.svg",
@@ -28,7 +28,7 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => ![APP_CACHE, DATA_CACHE].includes(key))
+            .filter((key) => key.startsWith("atsubetsu-bus-") && ![APP_CACHE, DATA_CACHE].includes(key))
             .map((key) => caches.delete(key))
         )
       )
@@ -76,20 +76,7 @@ async function networkFirstTimetable(request) {
   } catch (error) {
     return (
       (await cache.match(canonicalRequest)) ||
-      new Response(
-        JSON.stringify({
-          metadata: {
-            name: "時刻表",
-            version: "offline-empty",
-            updatedAt: "",
-            sourceNote: "オフラインで、保存済みの時刻表がありません。"
-          },
-          routes: []
-        }),
-        {
-          headers: { "Content-Type": "application/json; charset=utf-8" }
-        }
-      )
+      new Response(null, { status: 503 })
     );
   }
 }
